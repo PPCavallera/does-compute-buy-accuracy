@@ -1,0 +1,346 @@
+import numpy as np
+
+from ..evaluation import K_HITS
+from ..loading import ORDER
+from ..prediction.base import DEEP, FAMILY_ORDER
+from . import (
+    CPU_FALLBACK,
+    EMBEDDING_FAILED,
+    EMBEDDING_MISSING,
+    ERROR,
+    GPU_MISSING,
+    MEMORY,
+    OK,
+    SKIPPED_BIPARTITE,
+    SKIPPED_GPU,
+    SKIPPED_UNIPARTITE,
+)
+
+DASH = "—"
+
+
+MODEL_WIDTH = 28
+
+
+def _num(x, width=8, digits=4, comma=False):
+    """A number, or a dash when the question is meaningless."""
+    if x is None or not np.isfinite(x):
+        return DASH.rjust(width)
+    s = f"{x:.{digits}f}"
+    if comma:
+        s = s.replace(".", ",")
+    return s.rjust(width)
+
+
+def _duration(x):
+    """A time in seconds, readable from the hundredth to the hour."""
+    if x is None or not np.isfinite(x):
+        return DASH.rjust(9)
+    if x < 10:
+        return f"{x:.3f}s".rjust(9)
+    if x < 600:
+        return f"{x:.1f}s".rjust(9)
+    return f"{x / 60:.1f}min".rjust(9)
+
+
+def render_text(header, rows, *, chrono=False, memory=False, filtered=False):
+    """One dataset's block. The witness's format: strictly deterministic.
+
+    `filtered` APPENDS, IT NEVER INSERTS. That is what leaves
+    temoins/panel-petit.txt byte-identical: the witness command carries no
+    such flag, and even under the flag the columns before it keep their order
+    and their widths. Same contract as `chrono` and `memory`.
+    """
+    side = "bipartite" if header.bipartite else "unipartite"
+    out = [
+        f"=== {header.dataset}",
+        f"    n={header.n}  n_users={header.n_users}  m={header.m}  "
+        f"pairs={header.n_pairs}  {side}",
+        f"    {header.splits}",
+        "    strata : "
+        + " · ".join(f"{n} {p}/{q}" for n, p, q in header.strata),
+        "",
+    ]
+
+    head = (
+        f"  {'model':<{MODEL_WIDTH}}{'family':<14}{'stratum':<19}{'status':<19}"
+        f"{'ap':>8}{'auc':>9}{'chance':>9}{'lift':>8}"
+        f"{'mrr':>8}{'mrr_ch':>9}{f'hits@{K_HITS}':>9}{'hits_ch':>9}"
+    )
+    if filtered:
+        head += (
+            f"{'mrr_f':>9}{'mrr_f_ch':>10}"
+            f"{f'hits_f@{K_HITS}':>12}{'hits_f_ch':>11}"
+        )
+    if chrono:
+        head += f"{'t_prepare':>10}{'t_score':>10}"
+    if memory:
+        head += f"{'peak_mb':>10}"
+    out += [head, "  " + "-" * (len(head) - 2)]
+
+    for r in rows:
+        line = (
+            f"  {r.model:<{MODEL_WIDTH}}{r.family:<14}{r.stratum:<19}{r.status:<19}"
+            f"{_num(r.ap)}{_num(r.area, 9)}{_num(r.chance, 9)}"
+            f"{_num(r.lift, 8, 2)}{_num(r.mrr)}{_num(r.mrr_chance, 9)}"
+            f"{_num(r.hits, 9)}{_num(r.hits_chance, 9)}"
+        )
+        if filtered:
+            line += (
+                f"{_num(r.mrr_filtered, 9)}{_num(r.mrr_chance_filtered, 10)}"
+                f"{_num(r.hits_filtered, 12)}"
+                f"{_num(r.hits_chance_filtered, 11)}"
+            )
+        if chrono:
+            line += f"{_duration(r.t_prepare)}{_duration(r.t_score)}"
+        if memory:
+            line += f"{_num(r.peak_mb, 10, 1)}"
+        out.append(line)
+        if r.detail and r.stratum == "all":
+            out.append(f"      -> {r.detail}")
+    out.append("")
+    return "\n".join(out)
+
+
+def em_mark(rows, model, n_datasets_seen):
+    """The E/M mark: Estimated or Measured. COMPUTED and not judged.
+
+    **M** means "timed over the 8 in-scope datasets". The rule is therefore
+    mechanical: **M** if and only if the model produced a finite metric on
+    EVERY applicable dataset, and all 8 datasets were indeed walked.
+
+    The second condition is not stylistic caution: without it, `--datasets
+    email-Enron` would promote the whole registry to **M** on the strength of a
+    single dataset, which is exactly what the convention forbids. And a model
+    skipped because it is bipartite-only is not a measurement failure — it is
+    outside its domain of definition, so it does not count against it.
+    """
+    if n_datasets_seen < len(ORDER):
+        return "E"
+    relevant = [
+        r
+        for r in rows
+        if r.model == model
+        and r.stratum == "all"
+        and r.status not in (SKIPPED_BIPARTITE, SKIPPED_UNIPARTITE)
+    ]
+    if not relevant:
+        return "E"
+    return "M" if all(np.isfinite(r.ap) for r in relevant) else "E"
+
+
+def render_markdown(rows, n_datasets_seen, *, chrono=False, families=None):
+    """The per-tier recap tables, one block per tier.
+
+    `families` is the list of tiers the run ASKED FOR, from
+    `panel.requested_families`. None means every tier, which is the
+    unfiltered run and the only shape the witness pins. A tier left out of
+    that list is skipped silently -- the reader excluded it -- where a tier
+    that was asked for and came back empty is reported loudly.
+    """
+    order = families if families is not None else FAMILY_ORDER
+    by_name = {}
+    for r in rows:
+        by_name.setdefault(r.model, []).append(r)
+
+    out = [
+        "<!-- Regenerated by `python -m tpred.panel --markdown`.",
+        "     Transfer by hand: a rerun must not overwrite surrounding prose. -->",
+        "",
+    ]
+    for family in order:
+        names = sorted(
+            {r.model for r in rows if r.family == family}
+        )
+        out.append(f"### {family}")
+        out.append("")
+        if not names:
+            out.append(f"*NO MODEL REGISTERED in family `{family}`.*")
+            out.append("")
+            continue
+        head_row = (
+            f"| model | datasets measured | median AP | median AUC "
+            f"| median MRR | median Hits@{K_HITS} | mark |"
+        )
+        dashes = "|---|---:|---:|---:|---:|---:|---|"
+        if chrono:
+            head_row = (
+                f"| model | datasets measured | median AP | median AUC "
+                f"| median MRR | median Hits@{K_HITS} "
+                f"| median t_prepare | median t_score | mark |"
+            )
+            dashes = "|---|---:|---:|---:|---:|---:|---:|---:|---|"
+        out += [head_row, dashes]
+        for name in names:
+            all_rows = [
+                r for r in by_name[name] if r.stratum == "all"
+            ]
+            done = [r for r in all_rows if np.isfinite(r.ap)]
+            ap = np.median([r.ap for r in done]) if done else float("nan")
+            area = np.median([r.area for r in done]) if done else float("nan")
+
+            ranked = [r for r in all_rows if np.isfinite(r.mrr)]
+            mrr_med = np.median([r.mrr for r in ranked]) if ranked else float("nan")
+            hits_med = np.median([r.hits for r in ranked]) if ranked else float("nan")
+            cells = [
+                f"`{name}`",
+                f"{len(done)}/{len(all_rows)}",
+                _num(ap, 1, 3),
+                _num(area, 1, 3),
+                _num(mrr_med, 1, 3),
+                _num(hits_med, 1, 3),
+            ]
+            if chrono:
+                tp = [r.t_prepare for r in done if np.isfinite(r.t_prepare)]
+                ts = [r.t_score for r in done if np.isfinite(r.t_score)]
+                cells += [
+                    _duration(np.median(tp)).strip() if tp else DASH,
+                    _duration(np.median(ts)).strip() if ts else DASH,
+                ]
+            cells.append(f"**{em_mark(rows, name, n_datasets_seen)}**")
+            out.append("| " + " | ".join(cells) + " |")
+        out.append("")
+    return "\n".join(out)
+
+
+def _cost(x, unit=""):
+    """One of the two timing cells, never their sum.
+
+    Two decimals below the second, an explicit floor underneath: the heuristics
+    are under the millisecond on email-Enron and a `%.1f` crushed them all to
+    "0,0 s", which no longer distinguishes anything.
+    """
+    if x is None or not np.isfinite(x):
+        return DASH
+    suffix = f" s {unit}".rstrip() if unit else " s"
+    if x < 0.01:
+        return f"$<$ 0,01{suffix}"
+    if x < 0.1:
+        return f"{x:.2f}{suffix}".replace(".", ",")
+    return f"{x:.1f}{suffix}".replace(".", ",")
+
+
+def render_latex(rows, dataset="email-Enron"):
+    """A tabular{llrrrrr} body, for ONE dataset.
+
+    FOR ONE NAMED DATASET AND NEVER AN AVERAGE. email-Enron is the default
+    because it is where the paper's per-dataset figures are quoted — the
+    control's 0.6090 against the best deep model's 0.52. An average over the
+    eight would correspond to nothing: the positive rate spans 0.0003 to 0.066,
+    so absolute levels are not comparable across the corpus. The paper's
+    Table 1 medians come from `--markdown`, which is a different reduction.
+
+    TWO TIMING COLUMNS, NEVER THEIR SUM, and here is the measurement that
+    forced it: on bitcoinotc's 17.3 M pairs, Adamic-Adar spends 1.94 s in
+    `prepare` against 0.22 s in `score`, and PPR 21.2 s against 0.21 s. The
+    matrix product dominates, not the per-pair read — on the dataset with the
+    most pairs. A summed column cannot show that, and worse, it makes a fitted
+    model and an exhaustively-scored one look like the same kind of expense.
+    This export summed them until a fix, which made the tier cost ratios
+    ratios of two different things.
+
+    The judgement macros \\g{} and \\p{} are NOT emitted: they encode an opinion
+    on what is good or disappointing, not a measurement, and it is for the human
+    hand to put them back.
+    """
+    all_rows = {
+        r.model: r
+        for r in rows
+        if r.dataset == dataset and r.stratum == "all"
+    }
+    trans = {
+        r.model: r
+        for r in rows
+        if r.dataset == dataset and r.stratum == "transductive_pair"
+    }
+    done = [n for n, r in all_rows.items() if np.isfinite(r.ap)]
+    done.sort(key=lambda n: -all_rows[n].ap)
+
+    out = [
+        f"% Regenere par `python -m tpred.panel --latex` sur {dataset}.",
+        "% Les macros \\g{} et \\p{} sont a reposer a la main.",
+        "\\begin{tabular}{llrrrrr}",
+        "  \\toprule",
+        "  & model & AP & MRR & transductive AP "
+        "& \\texttt{t\\_prepare} & \\texttt{t\\_score} \\\\",
+        "  \\midrule",
+    ]
+    for name in done:
+        r = all_rows[name]
+        tr = trans.get(name)
+        ap_tr = _num(tr.ap, 1, 3) if tr else DASH
+        unit = "GPU" if (r.family == DEEP and r.status == OK) else "CPU"
+        t_prep = _cost(r.t_prepare)
+        t_score = _cost(r.t_score, unit)
+        tt = name.replace("_", "\\_")
+        out.append(
+            f"  \\textsc{{{r.family}}} & \\texttt{{{tt}}} & "
+            f"{_num(r.ap, 1, 3)} & "
+            f"{_num(r.mrr, 1, 3)} & {ap_tr} & "
+            f"{t_prep} & {t_score} \\\\"
+        )
+    if done:
+        h = all_rows[done[0]].chance
+        ht = trans.get(done[0])
+        out += [
+            "  \\midrule",
+            f"  & \\emph{{chance}} & {_num(h, 1, 3)} & & "
+            f"{_num(ht.chance if ht else None, 1, 3)} & & \\\\",
+        ]
+    out += ["  \\bottomrule", "\\end{tabular}"]
+    return "\n".join(out)
+
+
+def render_summary(rows, n_datasets_seen, families=None):
+    """The completeness matrix: who ran, where, and why not.
+
+    This is the output that answers the question which motivated the module —
+    "the `light` family has zero models and nothing flagged it". It reads as an
+    audit and not as a ranking.
+
+    `families` carries the tiers the run asked for, exactly as in
+    `render_markdown`, and for the same reason. It matters more here: this
+    block prints on EVERY invocation, so a `NO MODEL REGISTERED` line for a
+    tier the caller simply filtered out is the most frequently seen false
+    alarm the panel can emit. None means every tier, which is the unfiltered
+    run the witness pins.
+    """
+    order = families if families is not None else FAMILY_ORDER
+    names = []
+    for family in order:
+        names += sorted({r.model for r in rows if r.family == family})
+
+    out = ["=== completeness", ""]
+    for family in order:
+        family_names = sorted({r.model for r in rows if r.family == family})
+        if not family_names:
+            out.append(f"  {family:<14} NO MODEL REGISTERED")
+            continue
+        out.append(f"  {family:<14} {len(family_names)} model(s)")
+    out.append("")
+    out.append(
+        f"  {'model':<24}{'ok':>4}{'skipped':>8}{'missing':>8}"
+        f"{'memory':>9}{'embed':>7}{'error':>8}{'E/M':>5}"
+    )
+    out.append("  " + "-" * 71)
+    for name in names:
+        all_rows = [r for r in rows if r.model == name and r.stratum == "all"]
+        count = {}
+        for r in all_rows:
+            count[r.status] = count.get(r.status, 0) + 1
+        skipped = sum(
+            v for k, v in count.items()
+            if k in (SKIPPED_BIPARTITE, SKIPPED_UNIPARTITE)
+        )
+        out.append(
+            f"  {name:<24}"
+            f"{count.get(OK, 0) + count.get(CPU_FALLBACK, 0):>4}"
+            f"{skipped:>8}"
+            f"{count.get(GPU_MISSING, 0) + count.get(SKIPPED_GPU, 0):>8}"
+            f"{count.get(MEMORY, 0):>9}"
+            f"{count.get(EMBEDDING_FAILED, 0) + count.get(EMBEDDING_MISSING, 0):>7}"
+            f"{count.get(ERROR, 0):>8}"
+            f"{em_mark(rows, name, n_datasets_seen):>5}"
+        )
+    out.append("")
+    return "\n".join(out)

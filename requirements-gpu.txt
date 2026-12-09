@@ -1,0 +1,20 @@
+# The deep tier only: jodie, tgn, tgat, graphmixer. Four of the nineteen
+# predictors. Install after the base, and only if you want those four:
+#   .venv/bin/python -m pip install -e .                      # 15 models
+#   .venv/bin/python -m pip install -r requirements-gpu.txt   # + the 4 deep
+#
+# WITHOUT IT THE OTHER FIFTEEN STILL RUN, which is why torch is kept out of
+# pyproject.toml rather than declared a dependency. prediction/temporal/
+# imports torch inside its functions and builds its nn.Module subclasses
+# lazily, so `import tpred.panel` succeeds, the registry still holds all
+# nineteen, and the panel marks the four deep cells `gpu_missing` instead of
+# dying. See README.md; the pattern is load-bearing, not incidental.
+#
+# `verification step5` returns a single FAILING check when torch is absent
+# rather than passing silently -- the coverage of modules 3 and 4a really is
+# missing then, and saying so is the point. step0 through step4 pass.
+#
+# Checked available for cp314: torch 2.15.0 publishes a
+# manylinux_2_28_x86_64 wheel for Python 3.14. The measurements used
+# 2.15.0+cu132.
+torch==2.15.0

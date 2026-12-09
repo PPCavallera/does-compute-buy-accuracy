@@ -1,0 +1,22 @@
+# The exact environment the paper's numbers were measured in, on Python 3.14.
+# Regenerate with:
+#   .venv/bin/python -m pip freeze
+# then drop anything outside the transitive closure of pyproject.toml's
+# dependencies -- `pip freeze` reports whatever the venv happens to hold,
+# which is how eleven matplotlib-related packages used to appear here for a
+# library this code never imports.
+#
+# The first three are declared in pyproject.toml; the next four are their
+# transitive dependencies, all four pulled in by scikit-learn.
+numpy==2.5.4
+scipy==1.18.1
+scikit-learn==1.9.1
+cloudpickle==3.1.2
+joblib==1.6.0
+narwhals==2.28.0
+threadpoolctl==3.7.0
+
+# The deep tier only, installed separately. The build carries CUDA 13.2; the
+# four deep models are the only consumers, and CUDA is not bit-reproducible,
+# which is why Table 1 prints their rows at three decimals.
+# torch==2.15.0+cu132

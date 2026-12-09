@@ -1,0 +1,25 @@
+# THERE IS NOTHING TO INSTALL FROM THIS FILE, and it is kept only so that
+# nobody looks for it. The runtime dependencies are declared in
+# pyproject.toml, which is the single source of truth:
+#
+#   .venv/bin/python -m pip install -e .
+#
+# That pulls numpy, scipy and scikit-learn, and nothing else. The four CPU
+# tiers need no more; they install in seconds.
+#
+# The deep tier needs torch, which is NOT a dependency of the project:
+#
+#   .venv/bin/python -m pip install -r requirements-gpu.txt
+#
+# It weighs ~3 GB with its nvidia-* wheels and serves four of the nineteen
+# predictors, so keeping it out of the base is what lets a reader reproduce
+# fifteen of them cheaply.
+#
+# requirements.lock.txt pins the exact versions the paper's numbers were
+# measured with.
+#
+# This project declares NO optional extras. An earlier version listed
+# matplotlib here and as a `plots` extra; nothing in tpred/ or scripts/
+# imports it -- the paper's Figure 1 is drawn by pgfplots inside the LaTeX
+# source, not by Python -- so the entry was removed along with the ten
+# transitive packages it dragged into the lock file.
