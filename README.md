@@ -2,6 +2,7 @@
 ### Cost-Ordered Temporal Link Prediction Under Exhaustive Evaluation
 
 Pierre-Paul Cavallera, Moncef Garouani, Franck Ravat, Jiefu Song
+
 IRIT-CNRS (UMR 5505), Université Toulouse Capitole, Toulouse, France
 `pierre-paul.cavallera@irit.fr`
 
